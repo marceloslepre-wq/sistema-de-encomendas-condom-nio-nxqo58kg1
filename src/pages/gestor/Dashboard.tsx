@@ -75,6 +75,14 @@ export default function GestorDashboard() {
   const [triagensDataCustom, setTriagensDataCustom] = useState(format(new Date(), 'yyyy-MM-dd'))
   const [torreTriagens, setTorreTriagens] = useState(TODAS)
   const [unidadeTriagens, setUnidadeTriagens] = useState(TODAS)
+
+  // Card "Encomendas Hoje": período próprio (mesmo formato dos cards acima)
+  const [hojePeriodo, setHojePeriodo] = useState<'hoje' | 'ontem' | 'custom'>('hoje')
+  const [hojeDataCustom, setHojeDataCustom] = useState(format(new Date(), 'yyyy-MM-dd'))
+
+  // Card "Encomendas no Mês": período próprio (o mês derivado da data escolhida)
+  const [mesPeriodo, setMesPeriodo] = useState<'hoje' | 'ontem' | 'custom'>('hoje')
+  const [mesDataCustom, setMesDataCustom] = useState(format(new Date(), 'yyyy-MM-dd'))
   const [historico, setHistorico] = useState<any[]>([])
 
   const loadData = async () => {
@@ -150,7 +158,32 @@ export default function GestorDashboard() {
 
   const stats = useMemo(() => {
     const today = new Date()
-    const thisMonth = today.getMonth()
+
+    // Data alvo do card "Encomendas Hoje" (mesma mecânica dos cards de
+    // retiradas/triagens): Hoje / Ontem / data escolhida.
+    let alvoDia: Date
+    if (hojePeriodo === 'ontem') {
+      alvoDia = subDays(today, 1)
+    } else if (hojePeriodo === 'custom') {
+      // Valor do input de data é "yyyy-MM-dd": monta a data LOCAL (new Date com
+      // string interpretaria como UTC e deslocaria o dia no fuso de Brasília).
+      const [y, m, d] = (hojeDataCustom || '').split('-').map(Number)
+      alvoDia = y && m && d ? new Date(y, m - 1, d) : today
+    } else {
+      alvoDia = today
+    }
+
+    // Mês alvo do card "Encomendas no Mês": mês corrente por padrão; ao escolher
+    // uma data, o mês (e ano) da data selecionada.
+    let alvoMes: Date
+    if (mesPeriodo === 'ontem') {
+      alvoMes = subDays(today, 1)
+    } else if (mesPeriodo === 'custom') {
+      const [y, m, d] = (mesDataCustom || '').split('-').map(Number)
+      alvoMes = y && m && d ? new Date(y, m - 1, d) : today
+    } else {
+      alvoMes = today
+    }
 
     let todayCount = 0
     let pendingCount = 0
@@ -162,9 +195,17 @@ export default function GestorDashboard() {
       const entryStr = p.data_criacao || p.created
       if (!entryStr) return
       const entry = new Date(entryStr)
+      // Datas inválidas/vazias na base não podem quebrar a contagem.
+      if (isNaN(entry.getTime())) return
 
-      if (isSameDay(entry, today)) todayCount++
-      if (entry.getMonth() === thisMonth) monthCount++
+      if (
+        entry.getFullYear() === alvoDia.getFullYear() &&
+        entry.getMonth() === alvoDia.getMonth() &&
+        entry.getDate() === alvoDia.getDate()
+      )
+        todayCount++
+      if (entry.getFullYear() === alvoMes.getFullYear() && entry.getMonth() === alvoMes.getMonth())
+        monthCount++
 
       const status = p.status?.toUpperCase() || ''
 
@@ -199,8 +240,18 @@ export default function GestorDashboard() {
       avgTime,
       monthCount,
       pendingFiltered,
+      alvoDia,
+      alvoMes,
     }
-  }, [recebimentos, torrePendentes, unidadePendentes])
+  }, [
+    recebimentos,
+    torrePendentes,
+    unidadePendentes,
+    hojePeriodo,
+    hojeDataCustom,
+    mesPeriodo,
+    mesDataCustom,
+  ])
 
   // Triagens Concluídas: liberações para retirada CONCLUÍDAS na data selecionada.
   // Fonte primária: eventos de "LIBERADO_RETIRADA" no Histórico de Validações
@@ -387,8 +438,41 @@ export default function GestorDashboard() {
             <CardTitle className="text-sm font-medium">Encomendas Hoje</CardTitle>
             <Package className="h-4 w-4 text-primary" />
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-3">
             <div className="text-2xl font-bold">{stats.todayCount}</div>
+            <p className="text-xs text-muted-foreground">
+              {hojePeriodo === 'hoje'
+                ? 'Hoje'
+                : hojePeriodo === 'ontem'
+                  ? 'Ontem'
+                  : 'Dia escolhido'}
+              : {format(stats.alvoDia, 'dd/MM/yyyy')}
+            </p>
+            <Select
+              value={hojePeriodo}
+              onValueChange={(v) => setHojePeriodo(v as 'hoje' | 'ontem' | 'custom')}
+            >
+              <SelectTrigger
+                className="h-8 w-full text-xs"
+                aria-label="Período das encomendas do dia"
+              >
+                <SelectValue placeholder="Período" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="hoje">Hoje</SelectItem>
+                <SelectItem value="ontem">Ontem</SelectItem>
+                <SelectItem value="custom">Escolher data</SelectItem>
+              </SelectContent>
+            </Select>
+            {hojePeriodo === 'custom' && (
+              <Input
+                type="date"
+                value={hojeDataCustom}
+                onChange={(e) => setHojeDataCustom(e.target.value)}
+                className="h-8 text-xs"
+                aria-label="Escolher data das encomendas do dia"
+              />
+            )}
           </CardContent>
         </Card>
         <Card>
@@ -461,8 +545,41 @@ export default function GestorDashboard() {
             <CardTitle className="text-sm font-medium">Encomendas no Mês</CardTitle>
             <CalendarRange className="h-4 w-4 text-primary" />
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-3">
             <div className="text-2xl font-bold">{stats.monthCount}</div>
+            <p className="text-xs text-muted-foreground">
+              {mesPeriodo === 'hoje'
+                ? 'Mês atual'
+                : mesPeriodo === 'ontem'
+                  ? 'Mês de ontem'
+                  : 'Mês escolhido'}
+              : {format(stats.alvoMes, 'MM/yyyy')}
+            </p>
+            <Select
+              value={mesPeriodo}
+              onValueChange={(v) => setMesPeriodo(v as 'hoje' | 'ontem' | 'custom')}
+            >
+              <SelectTrigger
+                className="h-8 w-full text-xs"
+                aria-label="Período das encomendas do mês"
+              >
+                <SelectValue placeholder="Período" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="hoje">Hoje</SelectItem>
+                <SelectItem value="ontem">Ontem</SelectItem>
+                <SelectItem value="custom">Escolher data</SelectItem>
+              </SelectContent>
+            </Select>
+            {mesPeriodo === 'custom' && (
+              <Input
+                type="date"
+                value={mesDataCustom}
+                onChange={(e) => setMesDataCustom(e.target.value)}
+                className="h-8 text-xs"
+                aria-label="Escolher data do mês das encomendas"
+              />
+            )}
           </CardContent>
         </Card>
         <Card>
