@@ -80,9 +80,15 @@ export default function GestorDashboard() {
   const [hojePeriodo, setHojePeriodo] = useState<'hoje' | 'ontem' | 'custom'>('hoje')
   const [hojeDataCustom, setHojeDataCustom] = useState(format(new Date(), 'yyyy-MM-dd'))
 
-  // Card "Encomendas no Mês": período próprio (o mês derivado da data escolhida)
-  const [mesPeriodo, setMesPeriodo] = useState<'hoje' | 'ontem' | 'custom'>('hoje')
-  const [mesDataCustom, setMesDataCustom] = useState(format(new Date(), 'yyyy-MM-dd'))
+  // Card "Encomendas no Mês": Hoje/Ontem mantêm o mês corrente; "Escolher período"
+  // abre DOIS campos de data (início e fim) e conta o intervalo entre eles.
+  const [mesPeriodo, setMesPeriodo] = useState<'hoje' | 'ontem' | 'periodo'>('hoje')
+  const hojeStr = format(new Date(), 'yyyy-MM-dd')
+  const agora = new Date()
+  const [mesDataInicio, setMesDataInicio] = useState(
+    format(new Date(agora.getFullYear(), agora.getMonth(), 1), 'yyyy-MM-dd'),
+  )
+  const [mesDataFim, setMesDataFim] = useState(hojeStr)
   const [historico, setHistorico] = useState<any[]>([])
 
   const loadData = async () => {
@@ -173,17 +179,37 @@ export default function GestorDashboard() {
       alvoDia = today
     }
 
-    // Mês alvo do card "Encomendas no Mês": mês corrente por padrão; ao escolher
-    // uma data, o mês (e ano) da data selecionada.
+    // Período do card "Encomendas no Mês": Hoje/Ontem mantêm o mês corrente; no
+    // modo "Escolher período" conta o intervalo FECHADO entre início e fim
+    // (inclusive as pontas). Datas de "yyyy-MM-dd" são montadas como data LOCAL
+    // (fuso de Brasília) para não deslocar o dia; período invertido (início maior
+    // que fim) é normalizado trocando as pontas, sem erro.
     let alvoMes: Date
+    let mesInicio: Date | null = null
+    let mesFim: Date | null = null
     if (mesPeriodo === 'ontem') {
       alvoMes = subDays(today, 1)
-    } else if (mesPeriodo === 'custom') {
-      const [y, m, d] = (mesDataCustom || '').split('-').map(Number)
-      alvoMes = y && m && d ? new Date(y, m - 1, d) : today
+    } else if (mesPeriodo === 'periodo') {
+      const parseData = (v: string) => {
+        const [y, m, d] = (v || '').split('-').map(Number)
+        return y && m && d ? new Date(y, m - 1, d) : null
+      }
+      let ini = parseData(mesDataInicio)
+      let fim = parseData(mesDataFim)
+      if (ini && fim && ini.getTime() > fim.getTime()) {
+        const troca = ini
+        ini = fim
+        fim = troca
+      }
+      mesInicio = ini
+      mesFim = fim
+      alvoMes = ini || fim || today
     } else {
       alvoMes = today
     }
+    // Último instante do dia final, para incluir as encomendas registradas nele.
+    const fimDoDia = (d: Date) =>
+      new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999)
 
     let todayCount = 0
     let pendingCount = 0
@@ -204,7 +230,23 @@ export default function GestorDashboard() {
         entry.getDate() === alvoDia.getDate()
       )
         todayCount++
-      if (entry.getFullYear() === alvoMes.getFullYear() && entry.getMonth() === alvoMes.getMonth())
+      if (mesInicio && mesFim) {
+        // Modo "Escolher período": intervalo FECHADO entre início e fim (inclusive
+        // as pontas) — início do dia inicial até o fim do dia final.
+        if (
+          entry.getTime() >=
+            new Date(
+              mesInicio.getFullYear(),
+              mesInicio.getMonth(),
+              mesInicio.getDate(),
+            ).getTime() &&
+          entry.getTime() <= fimDoDia(mesFim).getTime()
+        )
+          monthCount++
+      } else if (
+        entry.getFullYear() === alvoMes.getFullYear() &&
+        entry.getMonth() === alvoMes.getMonth()
+      )
         monthCount++
 
       const status = p.status?.toUpperCase() || ''
@@ -242,6 +284,8 @@ export default function GestorDashboard() {
       pendingFiltered,
       alvoDia,
       alvoMes,
+      mesInicio,
+      mesFim,
     }
   }, [
     recebimentos,
@@ -250,7 +294,8 @@ export default function GestorDashboard() {
     hojePeriodo,
     hojeDataCustom,
     mesPeriodo,
-    mesDataCustom,
+    mesDataInicio,
+    mesDataFim,
   ])
 
   // Triagens Concluídas: liberações para retirada CONCLUÍDAS na data selecionada.
@@ -552,12 +597,13 @@ export default function GestorDashboard() {
                 ? 'Mês atual'
                 : mesPeriodo === 'ontem'
                   ? 'Mês de ontem'
-                  : 'Mês escolhido'}
-              : {format(stats.alvoMes, 'MM/yyyy')}
+                  : stats.mesInicio && stats.mesFim
+                    ? `Período: ${format(stats.mesInicio, 'dd/MM/yyyy')} – ${format(stats.mesFim, 'dd/MM/yyyy')}`
+                    : 'Período'}
             </p>
             <Select
               value={mesPeriodo}
-              onValueChange={(v) => setMesPeriodo(v as 'hoje' | 'ontem' | 'custom')}
+              onValueChange={(v) => setMesPeriodo(v as 'hoje' | 'ontem' | 'periodo')}
             >
               <SelectTrigger
                 className="h-8 w-full text-xs"
@@ -568,17 +614,26 @@ export default function GestorDashboard() {
               <SelectContent>
                 <SelectItem value="hoje">Hoje</SelectItem>
                 <SelectItem value="ontem">Ontem</SelectItem>
-                <SelectItem value="custom">Escolher data</SelectItem>
+                <SelectItem value="periodo">Escolher período</SelectItem>
               </SelectContent>
             </Select>
-            {mesPeriodo === 'custom' && (
-              <Input
-                type="date"
-                value={mesDataCustom}
-                onChange={(e) => setMesDataCustom(e.target.value)}
-                className="h-8 text-xs"
-                aria-label="Escolher data do mês das encomendas"
-              />
+            {mesPeriodo === 'periodo' && (
+              <div className="flex gap-2">
+                <Input
+                  type="date"
+                  value={mesDataInicio}
+                  onChange={(e) => setMesDataInicio(e.target.value)}
+                  className="h-8 text-xs"
+                  aria-label="Data de início do período das encomendas"
+                />
+                <Input
+                  type="date"
+                  value={mesDataFim}
+                  onChange={(e) => setMesDataFim(e.target.value)}
+                  className="h-8 text-xs"
+                  aria-label="Data de fim do período das encomendas"
+                />
+              </div>
             )}
           </CardContent>
         </Card>
