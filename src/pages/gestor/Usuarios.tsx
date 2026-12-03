@@ -69,6 +69,7 @@ import {
 } from '@/services/api'
 import { extractFieldErrors } from '@/lib/pocketbase/errors'
 import { dedupeTowers, towerMatches, sortUnitStrings } from '@/lib/unitMatching'
+import { correspondeBusca } from '@/lib/buscaUnidade'
 
 const formatPhone = (value: string) => {
   const v = value.replace(/\D/g, '').substring(0, 11)
@@ -199,10 +200,19 @@ export default function GestorUsuarios() {
 
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
-      const matchSearch =
-        u.name?.toLowerCase().includes(search.toLowerCase()) ||
-        u.email?.toLowerCase().includes(search.toLowerCase()) ||
-        (u as any).cpf?.includes(search)
+      const torre = (u as any).torre || ''
+      const unidade = (u as any).unidade || ''
+      // Rótulo completo da unidade (ex.: "TORRE D (BROMELIA)-1603"), para casar
+      // torre + apartamento em qualquer ordem: "D 1603", "D1603", "torre d 1603"
+      const labelUnidade = torre && unidade ? `${torre}-${unidade}` : ''
+      const matchSearch = correspondeBusca(search, [
+        u.name,
+        u.email,
+        (u as any).cpf,
+        torre,
+        unidade,
+        labelUnidade,
+      ])
       const matchRole = roleFilter === 'todos' || u.role === roleFilter
       return matchSearch && matchRole
     })
@@ -583,7 +593,7 @@ export default function GestorUsuarios() {
                 <div className="relative w-full sm:max-w-xs">
                   <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
-                    placeholder="Buscar por nome, e-mail ou CPF..."
+                    placeholder="Buscar por nome, e-mail, CPF ou unidade..."
                     className="pl-9"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
