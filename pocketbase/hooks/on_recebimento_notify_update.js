@@ -187,6 +187,9 @@ onRecordAfterUpdateSuccess((e) => {
 
     // Foto do pacote tirada na triagem: se existir, enviar via sendMedia com a
     // mensagem do template como legenda (caption); sem foto, texto puro.
+    // A URL de mídia usa PB_INSTANCE_URL — mantida em sincronia com o host
+    // corrente do backend pela plataforma (a Evolution baixa a imagem
+    // publicamente em /api/files/recebimentos_auditoria/{id}/{filename}).
     let photoFilename = ''
     try {
       photoFilename = (record.getString('photo') || '').trim()
@@ -201,27 +204,24 @@ onRecordAfterUpdateSuccess((e) => {
       }
     }
 
-    let payload = { number: cleanPhone, text: message }
     let urlBase = evolutionApiUrl
     if (urlBase.endsWith('/')) urlBase = urlBase.slice(0, -1)
-    let endpoint = `${urlBase}/message/sendText/${targetInstance}`
+    const textEndpoint = `${urlBase}/message/sendText/${targetInstance}`
+    const mediaEndpointUrl = mediaEndpoint ? `${urlBase}/message/sendMedia/${targetInstance}` : ''
+
+    // Log diagnóstico: URL pública que a Evolution vai baixar
     if (mediaEndpoint) {
-      endpoint = `${urlBase}/message/sendMedia/${targetInstance}`
-      payload = {
-        number: cleanPhone,
-        mediatype: 'image',
-        media: mediaEndpoint,
-        caption: message,
-        mimetype: 'image/jpeg',
-        fileName: photoFilename,
-      }
+      console.log('[notify-update] photo=' + photoFilename + ' mediaEndpoint=' + mediaEndpoint)
     }
 
+    // Disparo: tenta sendMedia (com foto) e, se falhar, cai UMA vez para
+    // sendText — o morador recebe pelo menos a mensagem com o código de
+    // retirada mesmo se a foto estiver inacessível para a Evolution.
     let success = false
     let responseBody = null
     let statusCode = 0
 
-    try {
+    const evolutionCall = (endpoint, payload) => {
       const res = $http.send({
         url: endpoint,
         method: 'POST',
@@ -232,18 +232,67 @@ onRecordAfterUpdateSuccess((e) => {
         },
         timeout: 15,
       })
-      statusCode = res.statusCode
-      success = res.statusCode >= 200 && res.statusCode < 300
+      let rawText = ''
       try {
-        responseBody = res.json
+        if (res.body) rawText = new TextDecoder().decode(res.body)
       } catch (_) {
-        if (res.body) {
-          responseBody = new TextDecoder().decode(res.body)
+        rawText = String(res.body || '')
+      }
+      let json = null
+      try {
+        json = JSON.parse(rawText)
+      } catch (_) {}
+      return { statusCode: res.statusCode, rawText: rawText, json: json }
+    }
+
+    try {
+      let payload = { number: cleanPhone, text: message }
+      if (mediaEndpointUrl) {
+        payload = {
+          number: cleanPhone,
+          mediatype: 'image',
+          media: mediaEndpoint,
+          caption: message,
+          mimetype: 'image/jpeg',
+          fileName: photoFilename,
+        }
+      }
+
+      const res = evolutionCall(mediaEndpointUrl || textEndpoint, payload)
+      statusCode = res.statusCode
+      responseBody = res.json
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        success = true
+      } else {
+        responseBody = res.json || { error: res.rawText || 'error' }
+        if (mediaEndpointUrl) {
+          // Mídia falhou (ex.: 404 ao baixar a imagem): cai UMA vez para texto
+          console.log(
+            '[notify-update] sendMedia falhou status=' +
+              res.statusCode +
+              ' erro=' +
+              (res.rawText || '') +
+              ' — caindo para sendText',
+          )
+          const textRes = evolutionCall(textEndpoint, { number: cleanPhone, text: message })
+          statusCode = textRes.statusCode
+          responseBody = textRes.json || { error: textRes.rawText || 'error' }
+          success = textRes.statusCode >= 200 && textRes.statusCode < 300
         }
       }
     } catch (httpErr) {
       statusCode = 0
       responseBody = { error: httpErr.message }
+      if (mediaEndpointUrl) {
+        try {
+          const textRes = evolutionCall(textEndpoint, { number: cleanPhone, text: message })
+          statusCode = textRes.statusCode
+          responseBody = textRes.json || { error: textRes.rawText || 'error' }
+          success = textRes.statusCode >= 200 && textRes.statusCode < 300
+        } catch (err2) {
+          responseBody = { error: err2.message }
+        }
+      }
     }
 
     try {

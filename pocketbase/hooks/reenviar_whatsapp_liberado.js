@@ -100,7 +100,7 @@ routerAdd(
       )
     }
 
-    // Template do estágio (mesma fonte dos hooks de notificação)
+    // Template do estágio (mesma fonte dos hooks de Notificação)
     const flowStage = 'Processado e Liberado para Retirada'
     let templateFilter = 'flow_stage = {:stage} && ativo = true'
     const templateBind = { stage: flowStage, condoId: condoId }
@@ -169,6 +169,7 @@ routerAdd(
 
     let url = globalUrl
     if (url.endsWith('/')) url = url.slice(0, -1)
+    const textEndpoint = `${url}/message/sendText/${targetInstance}`
 
     // Foto do pacote tirada na triagem: se existir, enviar via sendMedia com a
     // mensagem do template como legenda (caption); sem foto, texto puro.
@@ -177,17 +178,27 @@ routerAdd(
       photoFilename = (recebimento.getString('photo') || '').trim()
     } catch (_) {}
 
-    let mediaEndpoint = ''
-    let textEndpoint = `${url}/message/sendText/${targetInstance}`
-    if (photoFilename) {
-      const baseUrl = ($os.getenv('PB_INSTANCE_URL') || $os.getenv('SITE_URL') || '').trim()
-      if (baseUrl) {
-        const cleanBase = baseUrl.replace(/\/+$/, '')
-        mediaEndpoint = `${cleanBase}/api/files/recebimentos_auditoria/${recebimento.id}/${photoFilename}`
-      }
+    // URL pública do backend para a mídia: deriva da própria requisição
+    // recebida (o frontend chama esta rota na URL pública corrente do
+    // backend), com fallback para PB_INSTANCE_URL/SITE_URL (podem estar
+    // desatualizadas quando a instância muda de host).
+    let requestBase = ''
+    try {
+      const reqUrl = String(e.request.url || '')
+      const m = reqUrl.match(/^https?:\/\/([^\/?#]+)/i)
+      if (m && m[1]) requestBase = 'https://' + m[1]
+    } catch (_) {}
+    if (!requestBase) {
+      requestBase = ($os.getenv('PB_INSTANCE_URL') || $os.getenv('SITE_URL') || '')
+        .trim()
+        .replace(/\/+$/, '')
     }
+    requestBase = requestBase.replace(/\/+$/, '')
 
-    let endpoint = mediaEndpoint || textEndpoint
+    let mediaEndpoint = ''
+    if (photoFilename && requestBase) {
+      mediaEndpoint = `${requestBase}/api/files/recebimentos_auditoria/${recebimento.id}/${photoFilename}`
+    }
 
     // Log diagnóstico: URL pública que a Evolution vai baixar (e origem dela)
     console.log(
@@ -195,8 +206,10 @@ routerAdd(
         photoFilename +
         ' mediaEndpoint=' +
         (mediaEndpoint || '(nenhum - texto puro)') +
-        ' PB_INSTANCE_URL definido=' +
-        (Boolean(($os.getenv('PB_INSTANCE_URL') || '').trim()) ? 'sim' : 'nao'),
+        ' origemBase=requisicao=' +
+        requestBase +
+        ' PB_INSTANCE_URL=' +
+        (($os.getenv('PB_INSTANCE_URL') || '').trim() || '(vazio)'),
     )
 
     let digits = String(phone).replace(/\D/g, '')
@@ -206,23 +219,16 @@ routerAdd(
     }
     const phoneNum = digits
 
+    // Disparo: tenta sendMedia (com foto) e, se falhar, cai UMA vez para
+    // sendText — assim o morador recebe pelo menos a mensagem com o código
+    // de retirada mesmo se a foto estiver inacessível para a Evolution.
     let success = false
+    let sentViaMedia = false
     let logStatus = 'error'
     let parsedJson = null
     let responseStatus = 500
 
-    try {
-      let payload = { number: phoneNum, text: message }
-      if (mediaEndpoint) {
-        payload = {
-          number: phoneNum,
-          mediatype: 'image',
-          media: mediaEndpoint,
-          caption: message,
-          mimetype: 'image/jpeg',
-          fileName: photoFilename,
-        }
-      }
+    const evolutionCall = (endpoint, payload) => {
       const res = $http.send({
         url: endpoint,
         method: 'POST',
@@ -233,23 +239,63 @@ routerAdd(
         body: JSON.stringify(payload),
         timeout: 15,
       })
-
-      responseStatus = res.statusCode
       let rawText = ''
       try {
         if (res.body) rawText = new TextDecoder().decode(res.body)
       } catch (_) {
         rawText = String(res.body || '')
       }
+      let json = null
       try {
-        parsedJson = JSON.parse(rawText)
+        json = JSON.parse(rawText)
       } catch (_) {}
+      return { statusCode: res.statusCode, rawText: rawText, json: json }
+    }
 
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        success = true
-        logStatus = 'success'
-      } else {
-        logStatus = parsedJson && parsedJson.error ? String(parsedJson.error) : rawText || 'error'
+    try {
+      if (mediaEndpoint) {
+        const mediaRes = evolutionCall(`${url}/message/sendMedia/${targetInstance}`, {
+          number: phoneNum,
+          mediatype: 'image',
+          media: mediaEndpoint,
+          caption: message,
+          mimetype: 'image/jpeg',
+          fileName: photoFilename,
+        })
+        responseStatus = mediaRes.statusCode
+        parsedJson = mediaRes.json
+        if (mediaRes.statusCode >= 200 && mediaRes.statusCode < 300) {
+          success = true
+          sentViaMedia = true
+          logStatus = 'success'
+        } else {
+          logStatus =
+            mediaRes.json && mediaRes.json.error
+              ? String(mediaRes.json.error)
+              : mediaRes.rawText || 'error'
+          console.log(
+            '[reenviar] sendMedia falhou status=' +
+              mediaRes.statusCode +
+              ' erro=' +
+              logStatus +
+              ' — caindo para sendText',
+          )
+        }
+      }
+
+      if (!success) {
+        const textRes = evolutionCall(textEndpoint, { number: phoneNum, text: message })
+        responseStatus = textRes.statusCode
+        parsedJson = textRes.json
+        if (textRes.statusCode >= 200 && textRes.statusCode < 300) {
+          success = true
+          logStatus = 'success'
+        } else {
+          logStatus =
+            textRes.json && textRes.json.error
+              ? String(textRes.json.error)
+              : textRes.rawText || 'error'
+        }
       }
     } catch (err) {
       logStatus = err.message || 'error'
@@ -288,14 +334,14 @@ routerAdd(
       return e.json(200, { success: true, phone: phoneNum })
     }
 
-    // Erro da Evolution (ex.: instância desconectada -> 400
-    // "Cannot read properties of undefined (reading 'sendMessage')")
+    // Mapeamento honesto de erro: 404 aqui costuma ser a URL de MÍDIA que a
+    // Evolution não conseguiu baixar (não instância fora). "Desconectado"
+    // apenas para sinais reais de instância fora do ar.
     const rawError = String(logStatus || '')
     const disconnected =
       rawError.indexOf('sendMessage') !== -1 ||
       rawError.toLowerCase().indexOf('not connected') !== -1 ||
-      responseStatus === 404 ||
-      responseStatus === 503
+      (responseStatus === 503 && rawError.length > 0)
     return e.json(502, {
       success: false,
       error: disconnected ? 'WHATSAPP_DESCONECTADO' : 'WHATSAPP_ERRO_ENVIO',
