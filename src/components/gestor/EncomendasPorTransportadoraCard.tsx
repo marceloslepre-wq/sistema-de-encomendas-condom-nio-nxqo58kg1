@@ -22,7 +22,6 @@ const normStatus = (s?: string | null) =>
     .replace(/[\s_-]+/g, '')
 const STATUS_LIBERADO = 'LIBERADORETIRADA'
 const STATUS_ENTREGUE = 'ENTREGUE'
-const STATUS_TRIAGEM = ['EMTRIAGEM', 'APROVACAOMANUAL']
 
 // Transportadora também é texto livre digitado pela portaria: agrupa
 // ignorando maiúsculas/minúsculas e espaços ("AMAZON ", "Amazon" e
@@ -128,6 +127,38 @@ export default function EncomendasPorTransportadoraCard({ recebimentos, historic
         )
         .forEach((p) => retiradasNoPeriodo.set(p.id, p))
 
+      // "Em Triagem" = MESMA informação do card "Triagens Concluídas": o EVENTO
+      // de conclusão da triagem (transição para LIBERADO_RETIRADA) registrado no
+      // Histórico de Validações dentro do período, pela data do evento — e não o
+      // estoque atual de encomendas em triagem. FALLBACK: encomendas liberadas
+      // antes de existir o Histórico usam a data de liberação da própria
+      // encomenda (updated). Anti-dupla-contagem: encomenda que já tem registro
+      // de liberação no Histórico (qualquer dia) nunca cai no fallback, e cada
+      // evento conta a encomenda UMA vez no período (Map por id).
+      const comLiberacaoNoHistorico = new Set<string>(
+        historico
+          .filter((h) => normStatus(h.status) === STATUS_LIBERADO)
+          .map((h) => h.recebimento_id as string),
+      )
+      const triagensNoPeriodo = new Map<string, RecebimentoAuditoria>()
+      historico
+        .filter(
+          (h) =>
+            normStatus(h.status) === STATUS_LIBERADO && noPeriodo(h.created || h.data_atualizacao),
+        )
+        .forEach((h) => {
+          const rec = h.expand?.recebimento_id as RecebimentoAuditoria | undefined
+          if (rec) triagensNoPeriodo.set(rec.id, rec)
+        })
+      recebimentos
+        .filter(
+          (p) =>
+            normStatus(p.status) === STATUS_LIBERADO &&
+            !comLiberacaoNoHistorico.has(p.id) &&
+            noPeriodo(p.updated),
+        )
+        .forEach((p) => triagensNoPeriodo.set(p.id, p))
+
       const grupos = new Map<
         string,
         { nome: string; recebidas: number; emTriagem: number; liberadas: number; retiradas: number }
@@ -156,12 +187,32 @@ export default function EncomendasPorTransportadoraCard({ recebimentos, historic
         }
         g.recebidas++
 
+        // Status ATUAL (estoque): alimenta a coluna "Liberada Retirada".
         const status = normStatus(p.status)
-        if (STATUS_TRIAGEM.includes(status)) g.emTriagem++
-        else if (status === STATUS_LIBERADO) g.liberadas++
+        if (status === STATUS_LIBERADO) g.liberadas++
 
         // Retirada concluída no período (evento de entrega desta encomenda).
         if (retiradasNoPeriodo.has(p.id)) g.retiradas++
+      })
+
+      // Coluna "Em Triagem": eventos de TRIAGEM CONCLUÍDA no período, atribuídos
+      // à transportadora da encomenda do evento. Percorre DEPOIS do loop de
+      // recebidas porque pode incluir encomendas criadas antes do período (ex.:
+      // recebidas ontem à noite, triadas hoje) e encomendas já retiradas depois.
+      triagensNoPeriodo.forEach((rec) => {
+        const chave = chaveTransportadora(rec.transportadora) || '__SEM__'
+        let g = grupos.get(chave)
+        if (!g) {
+          g = {
+            nome: chave === '__SEM__' ? 'Sem transportadora' : (rec.transportadora || '').trim(),
+            recebidas: 0,
+            emTriagem: 0,
+            liberadas: 0,
+            retiradas: 0,
+          }
+          grupos.set(chave, g)
+        }
+        g.emTriagem++
       })
 
       const totalRecebidas = Array.from(grupos.values()).reduce((s, g) => s + g.recebidas, 0)
