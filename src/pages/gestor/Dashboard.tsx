@@ -11,6 +11,7 @@ import {
   ClipboardCheck,
 } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
+import EncomendasPorTransportadoraCard from '@/components/gestor/EncomendasPorTransportadoraCard'
 import {
   Select,
   SelectContent,
@@ -833,6 +834,8 @@ export default function GestorDashboard() {
           </ChartContainer>
         </CardContent>
       </Card>
+
+      <EncomendasPorTransportadoraCard recebimentos={recebimentos} historico={historico} />
     </div>
   )
 }
