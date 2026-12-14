@@ -39,6 +39,31 @@ routerAdd('POST', '/backend/v1/public/onboarding', (e) => {
     return e.badRequestError('A senha de acesso do Gestor deve conter no mínimo 8 caracteres.')
   }
 
+  // TRAVA: CNPJ ou CPF já cadastrado em outro condomínio/empresa (novo cadastro público)
+  // Comparação ignorando pontuação (., -, /) e espaços — "12.345.678/0001-90" e "12345678000190" são o mesmo documento.
+  const docDigits = cnpj.replace(/\D/g, '')
+  if (docDigits.length >= 11) {
+    try {
+      const existingCondos = $app.findRecordsByFilter('condos', "cnpj != ''", '', -1, 0)
+      for (let i = 0; i < existingCondos.length; i++) {
+        const existingDigits = String(existingCondos[i].getString('cnpj') || '').replace(/\D/g, '')
+        if (existingDigits && existingDigits === docDigits) {
+          return e.badRequestError(
+            'Este CNPJ ou CPF já está cadastrado no CondPack. Não é possível criar um novo cadastro com o mesmo documento. Se você já possui uma conta, faça login para acessar o seu painel.',
+          )
+        }
+      }
+    } catch (docErr) {
+      $app
+        .logger()
+        .warn(
+          'Falha ao verificar documento duplicado no public onboarding:',
+          'error',
+          (docErr && docErr.message) || docErr,
+        )
+    }
+  }
+
   // Verificar se o e-mail já existe na base de usuários
   try {
     const existingUser = $app.findAuthRecordByEmail('users', email)

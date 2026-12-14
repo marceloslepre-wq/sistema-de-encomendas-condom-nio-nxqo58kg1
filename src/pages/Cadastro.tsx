@@ -280,6 +280,9 @@ export default function Cadastro() {
   const [submitting, setSubmitting] = useState(false)
   const [onboardingResult, setOnboardingResult] = useState<OnboardingResult | null>(null)
 
+  // Trava de documento duplicado: mostra banner com direcionamento para o login
+  const [docDuplicado, setDocDuplicado] = useState<string | null>(null)
+
   // Refs para rolagem e foco automático no primeiro campo com erro
   const nomeCondominioRef = useRef<HTMLInputElement>(null)
   const seuNomeRef = useRef<HTMLInputElement>(null)
@@ -498,6 +501,8 @@ export default function Cadastro() {
         password,
       })
 
+      setDocDuplicado(null)
+
       // Corrige nome do plano se veio com 'Pratinum'
       const sanitizedRes: OnboardingResult = {
         ...res,
@@ -518,6 +523,21 @@ export default function Cadastro() {
       })
     } catch (error: any) {
       const msg = error.message || 'Ocorreu um erro ao processar seu cadastro. Tente novamente.'
+
+      // Trava de CNPJ/CPF duplicado (backend): mensagem clara + direcionamento para o login
+      if (msg.toLowerCase().includes('cnpj ou cpf já está cadastrado')) {
+        setDocDuplicado(msg)
+        setErrors((prev) => ({
+          ...prev,
+          cpfCnpj: 'Este CNPJ ou CPF já está cadastrado no CondPack.',
+        }))
+        setShowOptionalFields(true)
+        setTimeout(() => {
+          cpfCnpjRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          cpfCnpjRef.current?.focus()
+        }, 50)
+      }
+
       // Se for e-mail já cadastrado, destaca o campo de e-mail com foco
       if (msg.toLowerCase().includes('e-mail') || msg.toLowerCase().includes('email')) {
         setErrors((prev) => ({
@@ -801,6 +821,31 @@ export default function Cadastro() {
                 Teste grátis por 30 dias com acesso completo. Sem cartão de crédito.
               </p>
             </div>
+
+            {/* Trava de CNPJ/CPF duplicado: aviso com direcionamento para o login */}
+            {docDuplicado && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center gap-3 justify-between"
+              >
+                <div className="text-sm text-amber-900">
+                  <p className="font-semibold">Este CNPJ ou CPF já está cadastrado.</p>
+                  <p className="text-amber-800 mt-0.5">
+                    Não é possível criar um novo cadastro com o mesmo documento. Se você já possui
+                    uma conta, faça login para acessar o seu painel.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => navigate('/')}
+                  className="shrink-0 bg-blue-600 hover:bg-blue-700 text-white font-semibold"
+                >
+                  Ir para o Login
+                  <ArrowRight className="w-4 h-4" />
+                </Button>
+              </div>
+            )}
 
             <form onSubmit={handleSubmit} noValidate>
               {/* Dummy inputs para prevenção de preenchimento automático indevido */}
