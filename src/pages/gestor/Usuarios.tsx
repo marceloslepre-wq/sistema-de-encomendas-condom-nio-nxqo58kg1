@@ -67,6 +67,7 @@ import {
   getTowers,
   Tower,
 } from '@/services/api'
+import { useAuth } from '@/hooks/use-auth'
 import { extractFieldErrors } from '@/lib/pocketbase/errors'
 import { dedupeTowers, towerMatches, sortUnitStrings } from '@/lib/unitMatching'
 import { correspondeBusca } from '@/lib/buscaUnidade'
@@ -81,6 +82,7 @@ const formatPhone = (value: string) => {
 
 export default function GestorUsuarios() {
   const { toast } = useToast()
+  const { user } = useAuth()
   const [users, setUsers] = useState<AppUser[]>([])
   const [invitations, setInvitations] = useState<InvitationLink[]>([])
   const [units, setUnits] = useState<any[]>([])
@@ -229,6 +231,15 @@ export default function GestorUsuarios() {
       return matchSearch
     })
   }, [invitations, searchLinks])
+
+  // Recuperação de acesso: se o usuário logou com a senha provisória, abre
+  // direto o diálogo de edição para ele trocar a senha.
+  useEffect(() => {
+    if (user?.precisa_trocar_senha && users.length > 0) {
+      const eu = users.find((u) => u.id === user.id)
+      if (eu) handleOpenDialog(eu)
+    }
+  }, [user?.precisa_trocar_senha, users])
 
   const handleOpenDialog = (user?: AppUser) => {
     setFieldErrors({})
@@ -426,6 +437,24 @@ export default function GestorUsuarios() {
 
       if (editingUser) {
         await adminUpdateUser(editingUser.id, dataToSave)
+        // Recuperação de acesso: ao trocar a própria senha, limpa a trava que
+        // obriga o redirecionamento para a edição do usuário.
+        const trocouPropriaSenha =
+          editingUser.id === user?.id &&
+          dataToSave.password &&
+          String(dataToSave.password).trim() !== ''
+        if (trocouPropriaSenha && pb.authStore.record?.precisa_trocar_senha) {
+          try {
+            await pb.collection('users').update(user!.id, { precisa_trocar_senha: false })
+          } catch (flagErr) {
+            console.warn('Não foi possível limpar a flag de senha provisória:', flagErr)
+          }
+          const refreshed = {
+            ...pb.authStore.record,
+            precisa_trocar_senha: false,
+          }
+          pb.authStore.save(pb.authStore.token, refreshed as any)
+        }
         toast({
           title: 'Sucesso',
           description: 'Usuário atualizado com sucesso.',

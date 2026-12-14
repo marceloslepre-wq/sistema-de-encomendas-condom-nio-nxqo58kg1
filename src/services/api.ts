@@ -490,4 +490,5 @@ export type AppUser = RecordModel & {
   cpf?: string
   permitir_retirada_terceiros?: boolean
   notificacoes_whatsapp?: boolean
+  precisa_trocar_senha?: boolean
 }

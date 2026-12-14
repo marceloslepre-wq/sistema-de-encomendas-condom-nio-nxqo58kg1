@@ -27,6 +27,10 @@ export default function MoradorDados() {
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
 
+  // Recuperação de acesso: enquanto a senha provisória não for trocada,
+  // esconde os campos restantes e mostra apenas a troca obrigatória de senha.
+  const trocaObrigatoria = !!(user as any)?.precisa_trocar_senha
+
   useEffect(() => {
     if (user) {
       console.log('Morador logado:', user.email)
@@ -153,17 +157,33 @@ export default function MoradorDados() {
       // Mantém o authStore em sincronia com o que foi salvo, para que a próxima
       // montagem da tela recarregue as preferências do valor recém-gravado
       // (evita que o snapshot antigo sobrescreva a escolha do morador).
+      // Recuperação de acesso: se o morador acabou de trocar a própria senha,
+      // limpa a trava que obriga a edição obrigatória do usuário.
+      const trocouSenha = dataToUpdate.password && String(dataToUpdate.password).trim() !== ''
+      if (trocouSenha && (user as any).precisa_trocar_senha) {
+        try {
+          await pb.collection('users').update(user.id, { precisa_trocar_senha: false })
+        } catch (flagErr) {
+          console.warn('Não foi possível limpar a flag de senha provisória:', flagErr)
+        }
+      }
+
       const mergedUser = {
         ...user,
         ...((updatedUser as any) || {}),
         phone,
         permitir_retirada_terceiros: boolTerceiros,
         notificacoes_whatsapp: boolNotificacoes,
+        precisa_trocar_senha: false,
       }
       pb.authStore.save(pb.authStore.token, mergedUser as any)
 
       setNewPassword('')
-      toast({ title: 'Dados atualizados com sucesso.', className: 'bg-success text-white' })
+      toast({
+        title: 'Dados atualizados com sucesso.',
+        description: trocouSenha ? 'Sua nova senha já está ativa.' : undefined,
+        className: 'bg-success text-white',
+      })
     } catch (erro) {
       console.log('ERRO:', erro)
       toast({
@@ -189,7 +209,11 @@ export default function MoradorDados() {
     <div className="max-w-2xl mx-auto space-y-6 animate-fade-in">
       <div>
         <h2 className="text-2xl font-bold tracking-tight text-primary">Meus Dados</h2>
-        <p className="text-muted-foreground">Visualize e atualize suas informações de contato.</p>
+        <p className="text-muted-foreground">
+          {trocaObrigatoria
+            ? 'Você entrou com uma senha provisória. Cadastre uma nova senha para continuar.'
+            : 'Visualize e atualize suas informações de contato.'}
+        </p>
       </div>
 
       <Card>
@@ -253,14 +277,20 @@ export default function MoradorDados() {
               <div className="space-y-2">
                 <Label className="flex items-center gap-2">
                   <Shield className="h-4 w-4 text-muted-foreground" />
-                  Nova Senha
+                  {trocaObrigatoria ? 'Cadastre sua Nova Senha' : 'Nova Senha'}
                 </Label>
                 <Input
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Deixe em branco para manter a atual"
+                  placeholder={
+                    trocaObrigatoria
+                      ? 'Obrigatório — nova senha (mín. 8 caracteres)'
+                      : 'Deixe em branco para manter a atual'
+                  }
                   minLength={8}
+                  required={trocaObrigatoria}
+                  autoFocus={trocaObrigatoria}
                 />
               </div>
 
@@ -305,87 +335,92 @@ export default function MoradorDados() {
               </div>
             </div>
 
-            <div className="pt-6 border-t space-y-4">
-              <div className="space-y-2">
-                <Label className="flex items-center gap-2 text-base font-semibold">
-                  <Shield className="h-5 w-5 text-primary" />
-                  Autorização de Retirada por Terceiros
-                </Label>
-                <p className="text-sm text-muted-foreground">
-                  Configure se você permite que outras pessoas retirem suas encomendas usando o seu
-                  código de liberação.
-                </p>
-              </div>
-
-              <RadioGroup
-                value={permitirTerceiros}
-                onValueChange={setPermitirTerceiros}
-                className="space-y-3"
-              >
-                <div className="flex items-start space-x-3 space-y-0 rounded-md border p-4 shadow-sm hover:bg-muted/50 cursor-pointer transition-colors">
-                  <RadioGroupItem value="true" id="permitir-sim" className="mt-1" />
-                  <div className="space-y-1 leading-none">
-                    <Label htmlFor="permitir-sim" className="cursor-pointer font-medium">
-                      PERMITIR A RETIRADA DA MINHA ENCOMENDA COM O CODIGO DE LIBERAÇÃO POR TERCEIROS
+            {!trocaObrigatoria && (
+              <>
+                <div className="pt-6 border-t space-y-4">
+                  <div className="space-y-2">
+                    <Label className="flex items-center gap-2 text-base font-semibold">
+                      <Shield className="h-5 w-5 text-primary" />
+                      Autorização de Retirada por Terceiros
                     </Label>
-                  </div>
-                </div>
-                <div className="flex items-start space-x-3 space-y-0 rounded-md border p-4 shadow-sm hover:bg-muted/50 cursor-pointer transition-colors">
-                  <RadioGroupItem value="false" id="permitir-nao" className="mt-1" />
-                  <div className="space-y-1 leading-none">
-                    <Label htmlFor="permitir-nao" className="cursor-pointer font-medium">
-                      NÃO PERMITIR A RETIRADA DA MINHA ENCOMENDA POR TERCEIROS, MESMO COM O CODIGO
-                      DE LIBERAÇÃO
-                    </Label>
-                  </div>
-                </div>
-              </RadioGroup>
-            </div>
-
-            <div className="pt-6 border-t space-y-4">
-              <div className="space-y-2">
-                <Label className="flex items-center gap-2 text-base font-semibold">
-                  <Bell className="h-5 w-5 text-primary" />
-                  Notificações via WhatsApp
-                </Label>
-                <p className="text-sm text-muted-foreground">
-                  Configure se deseja receber as mensagens automáticas enviadas pelo sistema sobre a
-                  chegada e andamento das suas encomendas.
-                </p>
-              </div>
-
-              <RadioGroup
-                value={notificacoesWhatsapp}
-                onValueChange={setNotificacoesWhatsapp}
-                className="space-y-3"
-              >
-                <div className="flex items-start space-x-3 space-y-0 rounded-md border p-4 shadow-sm hover:bg-muted/50 cursor-pointer transition-colors">
-                  <RadioGroupItem value="true" id="notif-sim" className="mt-1" />
-                  <div className="space-y-1 leading-none">
-                    <Label htmlFor="notif-sim" className="cursor-pointer font-medium">
-                      QUERO RECEBER AS NOTIFICAÇÕES DAS MINHAS ENCOMENDAS PELO WHATSAPP
-                    </Label>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Você continuará recebendo avisos automáticos de chegada na portaria, triagem,
-                      liberação para retirada e lembretes.
+                    <p className="text-sm text-muted-foreground">
+                      Configure se você permite que outras pessoas retirem suas encomendas usando o
+                      seu código de liberação.
                     </p>
                   </div>
+
+                  <RadioGroup
+                    value={permitirTerceiros}
+                    onValueChange={setPermitirTerceiros}
+                    className="space-y-3"
+                  >
+                    <div className="flex items-start space-x-3 space-y-0 rounded-md border p-4 shadow-sm hover:bg-muted/50 cursor-pointer transition-colors">
+                      <RadioGroupItem value="true" id="permitir-sim" className="mt-1" />
+                      <div className="space-y-1 leading-none">
+                        <Label htmlFor="permitir-sim" className="cursor-pointer font-medium">
+                          PERMITIR A RETIRADA DA MINHA ENCOMENDA COM O CODIGO DE LIBERAÇÃO POR
+                          TERCEIROS
+                        </Label>
+                      </div>
+                    </div>
+                    <div className="flex items-start space-x-3 space-y-0 rounded-md border p-4 shadow-sm hover:bg-muted/50 cursor-pointer transition-colors">
+                      <RadioGroupItem value="false" id="permitir-nao" className="mt-1" />
+                      <div className="space-y-1 leading-none">
+                        <Label htmlFor="permitir-nao" className="cursor-pointer font-medium">
+                          NÃO PERMITIR A RETIRADA DA MINHA ENCOMENDA POR TERCEIROS, MESMO COM O
+                          CODIGO DE LIBERAÇÃO
+                        </Label>
+                      </div>
+                    </div>
+                  </RadioGroup>
                 </div>
-                <div className="flex items-start space-x-3 space-y-0 rounded-md border p-4 shadow-sm hover:bg-muted/50 cursor-pointer transition-colors">
-                  <RadioGroupItem value="false" id="notif-nao" className="mt-1" />
-                  <div className="space-y-1 leading-none">
-                    <Label htmlFor="notif-nao" className="cursor-pointer font-medium">
-                      NÃO QUERO RECEBER MENSAGENS AUTOMÁTICAS DO SISTEMA
+
+                <div className="pt-6 border-t space-y-4">
+                  <div className="space-y-2">
+                    <Label className="flex items-center gap-2 text-base font-semibold">
+                      <Bell className="h-5 w-5 text-primary" />
+                      Notificações via WhatsApp
                     </Label>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Você não receberá avisos automáticos no celular, mas a portaria e
-                      administração continuam gerenciando suas encomendas normalmente. O código de
-                      retirada continua visível no seu painel.
+                    <p className="text-sm text-muted-foreground">
+                      Configure se deseja receber as mensagens automáticas enviadas pelo sistema
+                      sobre a chegada e andamento das suas encomendas.
                     </p>
                   </div>
+
+                  <RadioGroup
+                    value={notificacoesWhatsapp}
+                    onValueChange={setNotificacoesWhatsapp}
+                    className="space-y-3"
+                  >
+                    <div className="flex items-start space-x-3 space-y-0 rounded-md border p-4 shadow-sm hover:bg-muted/50 cursor-pointer transition-colors">
+                      <RadioGroupItem value="true" id="notif-sim" className="mt-1" />
+                      <div className="space-y-1 leading-none">
+                        <Label htmlFor="notif-sim" className="cursor-pointer font-medium">
+                          QUERO RECEBER AS NOTIFICAÇÕES DAS MINHAS ENCOMENDAS PELO WHATSAPP
+                        </Label>
+                        <p className="text-xs text-muted-foreground mt-1">
+                          Você continuará recebendo avisos automáticos de chegada na portaria,
+                          triagem, liberação para retirada e lembretes.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-start space-x-3 space-y-0 rounded-md border p-4 shadow-sm hover:bg-muted/50 cursor-pointer transition-colors">
+                      <RadioGroupItem value="false" id="notif-nao" className="mt-1" />
+                      <div className="space-y-1 leading-none">
+                        <Label htmlFor="notif-nao" className="cursor-pointer font-medium">
+                          NÃO QUERO RECEBER MENSAGENS AUTOMÁTICAS DO SISTEMA
+                        </Label>
+                        <p className="text-xs text-muted-foreground mt-1">
+                          Você não receberá avisos automáticos no celular, mas a portaria e
+                          administração continuam gerenciando suas encomendas normalmente. O código
+                          de retirada continua visível no seu painel.
+                        </p>
+                      </div>
+                    </div>
+                  </RadioGroup>
                 </div>
-              </RadioGroup>
-            </div>
+              </>
+            )}
 
             <div className="flex justify-end pt-4">
               <Button type="submit" disabled={submitting}>

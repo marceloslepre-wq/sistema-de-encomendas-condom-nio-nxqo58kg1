@@ -11,7 +11,7 @@ import { useToast } from '@/hooks/use-toast'
 import logoSimbolo from '@/assets/so-simbolo-condpack-03819.png'
 
 export default function Index() {
-  const { signIn, isAuthenticated, role, licenseExpired, loading } = useAuth()
+  const { signIn, user, isAuthenticated, role, licenseExpired, loading } = useAuth()
   const navigate = useNavigate()
   const { toast } = useToast()
 
@@ -24,6 +24,21 @@ export default function Index() {
     if (!loading && isAuthenticated && role) {
       if (licenseExpired && role !== 'master') {
         navigate('/renovar')
+        return
+      }
+      // Senha provisória (recuperação de acesso): abre direto a edição do usuário
+      // para trocar a senha, em qualquer perfil, antes de seguir o fluxo normal.
+      if (user?.precisa_trocar_senha) {
+        toast({
+          title: 'Senha provisória',
+          description: 'Cadastre uma nova senha para continuar usando o sistema.',
+          variant: 'destructive',
+        })
+        if (role === 'morador') navigate('/morador/dados')
+        else
+          navigate(
+            role === 'gestor' || role === 'master' ? '/gestor/usuarios' : '/portaria/registro',
+          )
         return
       }
       if (role === 'master' || role === 'gestor') navigate('/gestor/dashboard')
